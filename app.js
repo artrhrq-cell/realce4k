@@ -448,29 +448,39 @@ function frameInfo(t){
   return {act, U};
 }
 const localT = (c, t) => clamp(c.in + (t - c._s), c.in, c.out - .001);
-function processClip(P, k, c){
+/* o desfoque "Q" (glow, blur, parallax) só é calculado quando algum efeito usa */
+function needsQ(c){
+  const f = fxOf(c), i = st.clips.indexOf(c), prev = st.clips[i-1];
+  return f.glow>0 || f.blur>0 || f.bin>0 || f.mov==='parallax' || c.tr.type==='blur' || !!(prev && prev.tr.type==='blur');
+}
+function processClip(P, k, c, fast){
   const S = P.S[k], v = vidOf(c), m = media[c.mid], key = c.id + '@' + v.currentTime.toFixed(3);
   if(v.readyState >= 2 && (S.key !== key || !v.paused)){ gl.bindTexture(gl.TEXTURE_2D,S.src); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true); gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,v); S.key = key; }
   const as = m.w/m.h, at = P.w/P.h;
   const sc = st.fit==='cover' ? (as>at ? [at/as,1] : [1,as/at]) : (as>at ? [1,as/at] : [at/as,1]);
   const px = [1/P.w, 1/P.h], k1 = Math.max(.5, P.k);
   pass('copy',S.O,{t:S.src},{sc});
-  pass('blur',P.TA,{t:S.O.t},{dir:[px[0],0],sg:3.5*k1}); pass('blur',S.Bb,{t:P.TA.t},{dir:[0,px[1]],sg:3.5*k1});
-  pass('blur',P.TA,{t:S.O.t},{dir:[px[0],0],sg:1.4*k1}); pass('blur',S.Bs,{t:P.TA.t},{dir:[0,px[1]],sg:1.4*k1});
-  const on = RE.on, L = lutFor(c.lut) || identityLut(), a = c.adj;
+  const on = RE.on, sharpen = on && !fast;
+  if(sharpen){
+    pass('blur',P.TA,{t:S.O.t},{dir:[px[0],0],sg:3.5*k1}); pass('blur',S.Bb,{t:P.TA.t},{dir:[0,px[1]],sg:3.5*k1});
+    pass('blur',P.TA,{t:S.O.t},{dir:[px[0],0],sg:1.4*k1}); pass('blur',S.Bs,{t:P.TA.t},{dir:[0,px[1]],sg:1.4*k1});
+  }
+  const L = lutFor(c.lut) || identityLut(), a = c.adj;
   pass('comb',S.P,{O:S.O.t,Bb:S.Bb.t,Bs:S.Bs.t,L:curveTex,LU:L.tex},{px,
-    clar: on?RE.clar:0, sharp: on?RE.sharp*k1:0, fine: on?RE.fine:0, sat: on?RE.sat:1,
-    lamt: lutFor(c.lut) ? c.lamt : 0, lsz:L.size, bri:a.bri*.2, con:1+a.con*.5, csat:1+a.sat, expo:a.exp*.8, temp:a.temp, csh:a.sh*1.5});
-  const qx = [1/S.Q.w, 1/S.Q.h];
-  pass('copy',P.QT,{t:S.P.t},{sc:[1,1]});
-  pass('blur',S.Q,{t:P.QT.t},{dir:[qx[0],0],sg:4}); pass('blur',P.QT,{t:S.Q.t},{dir:[0,qx[1]],sg:4}); pass('copy',S.Q,{t:P.QT.t},{sc:[1,1]});
+    clar: sharpen?RE.clar:0, sharp: sharpen?RE.sharp*k1:0, fine: sharpen?RE.fine:0, sat: on?RE.sat:1,
+    lamt: lutFor(c.lut) ? c.lamt : 0, lsz:L.size, bri:a.bri*.2, con:1+a.con*.5, csat:1+a.sat, expo:a.exp*.8, temp:a.temp, csh: fast ? 0 : a.sh*1.5});
+  if(needsQ(c)){
+    const qx = [1/S.Q.w, 1/S.Q.h];
+    pass('copy',P.QT,{t:S.P.t},{sc:[1,1]});
+    pass('blur',S.Q,{t:P.QT.t},{dir:[qx[0],0],sg:4}); pass('blur',P.QT,{t:S.Q.t},{dir:[0,qx[1]],sg:4}); pass('copy',S.Q,{t:P.QT.t},{sc:[1,1]});
+  } else { pass('copy',S.Q,{t:S.P.t},{sc:[1,1]}); }
 }
 let matteOn = false;
 function render(t, o){
   const k = RE.on ? RE.contr : 0;
   if(k!==curveK){ gl.bindTexture(gl.TEXTURE_2D,curveTex); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false); gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,256,1,0,gl.RGBA,gl.UNSIGNED_BYTE,curveData(k)); curveK = k; }
   const P = o.pool, f = o.fi || frameInfo(t); if(!f.act.length) return;
-  f.act.forEach((c,i) => processClip(P, i, c));
+  f.act.forEach((c,i) => processClip(P, i, c, o.fast));
   const two = f.act.length===2, S0 = P.S[0], S1 = two ? P.S[1] : P.S[0];
   const mt = matteMask(t, cv.width, cv.height);
   const scale = cv.width*o.zoom/P.w, U = f.U;
@@ -596,7 +606,7 @@ new ResizeObserver(fitCanvas).observe($('stage'));
 function drawNow(){
   if(busy || !gl || !st.clips.length) return;
   ensureWork();
-  render(curT, {pool: playing || (LITE && zoom===1 && split>=1) ? POOL.lo : hiPool(), zoom, ctr, split, line: split>0&&split<1 ? 1.5/cv.width : 0});
+  render(curT, {fast: playing && LITE, pool: playing || (LITE && zoom===1 && split>=1) ? POOL.lo : hiPool(), zoom, ctr, split, line: split>0&&split<1 ? 1.5/cv.width : 0});
   const wantOv = st.texts.length && split>=1 && zoom===1;
   if(wantOv || ovDirty){ octx.clearRect(0,0,ov.width,ov.height); ovDirty = false; }
   if(wantOv){ drawOverlay(octx, ov.width, ov.height, curT, true); ovDirty = true; }
