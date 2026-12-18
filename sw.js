@@ -1,5 +1,5 @@
 /* Cache offline: guarda o app inteiro na primeira visita. Mude VERSION a cada atualização. */
-const VERSION = 'realce4k-v2';
+const VERSION = 'realce4k-v3';
 const FILES = ['./','index.html','app.css','app.js','fonts.css','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png',
   'vendor/mp4box.all.min.js','vendor/mp4-muxer.js',
   'fonts/Anton400.woff2','fonts/BebasNeue400.woff2','fonts/Montserrat800.woff2','fonts/Pacifico400.woff2','fonts/PlayfairDisplay700.woff2',

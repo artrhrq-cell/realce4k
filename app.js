@@ -31,7 +31,8 @@ const I = {
   edit:'<path d="M4 20h4L19 9l-4-4L4 16z"/>',
   tr:'<path d="M4 5l7 7-7 7M20 5l-7 7 7 7"/>',
   ext:'<path d="M12 4v10M8 10l4 4 4-4M5 20h14"/>',
-  sfx:'<path d="M3 12h2l2-6 3 12 3-9 2 6 2-3h4"/>'
+  sfx:'<path d="M3 12h2l2-6 3 12 3-9 2 6 2-3h4"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>'
 };
 const ico = k => `<svg viewBox="0 0 24 24">${I[k]}</svg>`;
 const EDIT_BTNS = ['play','topExp','cmpB','splitB'];
@@ -268,8 +269,9 @@ function waitEv(el, ev, ms=6000){ return new Promise((ok,no) => { const t = setT
   const f = () => { cl(); ok(); }, e = () => { cl(); no(new Error('erro')); }; const cl = () => { clearTimeout(t); el.removeEventListener(ev,f); el.removeEventListener('error',e); };
   el.addEventListener(ev,f); el.addEventListener('error',e); }); }
 function mkVideo(url){ const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.setAttribute('playsinline',''); v.setAttribute('webkit-playsinline',''); v.preload = 'auto'; v.src = url; $('media').append(v); return v; }
-async function seekV(v, t){
+async function seekV(v, t, coarse){
   if(v.readyState < 1) await waitEv(v, 'loadedmetadata', 8000).catch(()=>{});
+  if(coarse && v.fastSeek){ const p = waitEv(v, 'seeked', 250).catch(()=>{}); try{ v.fastSeek(t); }catch(e){ v.currentTime = t; } await p; return; }
   if(Math.abs(v.currentTime - t) < .004 && v.readyState>=2) return;
   const p = waitEv(v, 'seeked', 4000).catch(()=>{}); v.currentTime = t; await p;
   if(v.requestVideoFrameCallback) await Promise.race([new Promise(r => v.requestVideoFrameCallback(() => r())), sleep(50)]); else await sleep(12);
@@ -284,7 +286,7 @@ async function loadVideoMedia(f){
   media[m.mid] = m; return m;
 }
 async function makeThumbs(m){
-  const n = clamp(Math.ceil(m.dur*(LITE ? .7 : 1.2)), 4, LITE ? 14 : 30), h = 54, w = Math.round(h*m.w/m.h);
+  const n = clamp(Math.ceil(m.dur*(LITE ? .7 : 1.2)), 4, LITE ? 14 : 30), h = 68, w = Math.round(h*m.w/m.h);
   for(let i=0;i<n;i++){ await seekV(m.tv, (i+.5)/n*m.dur);
     const c = document.createElement('canvas'); c.width = w; c.height = h; try{ c.getContext('2d').drawImage(m.tv,0,0,w,h); }catch(e){}
     m.thumbs[i] = c; if(i%5===4 || i===n-1) schedTL(); if(playing) await sleep(150); }
@@ -606,17 +608,17 @@ new ResizeObserver(fitCanvas).observe($('stage'));
 function drawNow(){
   if(busy || !gl || !st.clips.length) return;
   ensureWork();
-  render(curT, {fast: playing && LITE, pool: playing || (LITE && zoom===1 && split>=1) ? POOL.lo : hiPool(), zoom, ctr, split, line: split>0&&split<1 ? 1.5/cv.width : 0});
+  render(curT, {fast: (playing || scrubbing) && LITE, pool: playing || (LITE && zoom===1 && split>=1) ? POOL.lo : hiPool(), zoom, ctr, split, line: split>0&&split<1 ? 1.5/cv.width : 0});
   const wantOv = st.texts.length && split>=1 && zoom===1;
   if(wantOv || ovDirty){ octx.clearRect(0,0,ov.width,ov.height); ovDirty = false; }
   if(wantOv){ drawOverlay(octx, ov.width, ov.height, curT, true); ovDirty = true; }
   $('tagL').hidden = !(split<1 && split>.12); $('tagR').hidden = !(split<.88);
 }
-let seekBusy = false, seekWant = null;
-function showAt(t){
-  seekWant = t; if(seekBusy) return; seekBusy = true;
-  (async () => { while(seekWant !== null){ const tt = seekWant; seekWant = null; const f = frameInfo(tt);
-      await Promise.all(f.act.map(c => seekV(vidOf(c), localT(c, tt)))); if(!playing && seekWant === null) drawNow(); }
+let seekBusy = false, seekWant = null, seekCoarse = false, scrubbing = false, scrubTimer = 0;
+function showAt(t, coarse){
+  seekWant = t; seekCoarse = !!coarse; if(seekBusy) return; seekBusy = true;
+  (async () => { while(seekWant !== null){ const tt = seekWant, co = seekCoarse; seekWant = null; const f = frameInfo(tt);
+      await Promise.all(f.act.map(c => seekV(vidOf(c), localT(c, tt), co))); if(!playing && seekWant === null) drawNow(); }
     seekBusy = false; })();
 }
 $('cmpB').onclick = () => { split = split<1 ? 1 : .5; $('cmpB').setAttribute('aria-pressed', split<1); drawNow(); toast(split<1 ? 'Arraste sobre o vídeo para comparar' : 'Comparação desligada'); };
@@ -690,7 +692,9 @@ function scrollToT(t){ const x = Math.round(t*pps); progScroll = x; scr.scrollLe
 scr.addEventListener('scroll', () => {
   if(Math.abs(scr.scrollLeft - progScroll) < 2) return;
   progScroll = -1; if(playing) pause();
-  curT = clamp(scr.scrollLeft/pps, 0, total); updTime(); showAt(curT);
+  curT = clamp(scr.scrollLeft/pps, 0, total); updTime();
+  scrubbing = true; showAt(curT, true);
+  clearTimeout(scrubTimer); scrubTimer = setTimeout(() => { scrubbing = false; showAt(curT, false); }, 160);
 });
 function setT(t){ curT = clamp(t, 0, total); scrollToT(curT); updTime(); showAt(curT); }
 function updTime(){ $('tcNow').textContent = fmtT(curT); $('tcDur').textContent = fmtT(total); }
@@ -705,26 +709,32 @@ function renderTL(){
   let h = '';
   st.clips.forEach((c,i) => { const s = isSel('clip', c.id), f = fxOf(c), hasFx = f.mov!=='none' || f.glow || f.blur || f.bin || f.glitch, d = c.out-c.in;
     h += `<div class="blk clip${s?' sel mov':''}" data-k="clip" data-id="${c.id}" style="left:${P+c._s*pps}px;width:${Math.max(4,d*pps-2)}px"><canvas></canvas>${hasFx?'<span class="fxd"></span>':''}${d*pps>46?`<span class="dur">${d.toFixed(1)}s</span>`:''}${s?hds:''}</div>`;
-    if(i < st.clips.length-1){ const x = P + (st.clips[i+1]._s + c._td/2)*pps;
+    if(i < st.clips.length-1 && !(s || isSel('clip', st.clips[i+1].id))){ const x = P + (st.clips[i+1]._s + c._td/2)*pps;
       h += `<button class="trb${c.tr.type!=='none'?' on':''}" data-tr="${c.id}" style="left:${x}px" title="Transição">${ico('tr')}</button>`; } });
+  if(st.clips.length) h += `<button class="addend" data-add="vid" title="Adicionar vídeo" style="left:${P+total*pps+8}px">${ico('plus')}</button>`;
   $('tV').innerHTML = h;
   h = st.music.map(m => { const s = isSel('music', m.id), md = media[m.mid];
     return `<div class="blk ${m.kind==='sfx'?'sfx':'mus'}${s?' sel mov':''}" data-k="music" data-id="${m.id}" style="left:${P+m.start*pps}px;width:${Math.max(4,m.dur*pps-2)}px"><canvas></canvas><span class="lab">${m.kind==='sfx'?'⚡':'♪'} ${esc(md ? md.name : '')}</span>${s?hds:''}</div>`; }).join('');
-  $('tA').innerHTML = h || `<button class="addrow" data-add="mus" style="left:${P}px">${ico('mus')}Adicionar áudio</button>`;
+  $('tA').innerHTML = h;
   const tx = st.texts.filter(x => x.kind!=='cap'), cp = st.texts.filter(x => x.kind==='cap');
   h = tx.map(x => { const s = isSel('text', x.id);
     return `<div class="blk txt${s?' sel mov':''}" data-k="text" data-id="${x.id}" style="left:${P+x.start*pps}px;width:${Math.max(4,x.dur*pps-2)}px"><span class="lab">${x.anim==='matte'?'◐ ':''}${esc(x.text.split('\n')[0])}</span>${s?hds:''}</div>`; }).join('');
-  $('tT').innerHTML = h || `<button class="addrow" data-add="txt" style="left:${P}px">${ico('txt')}Adicionar texto</button>`;
+  $('tT').innerHTML = h;
   h = cp.map(x => { const s = isSel('text', x.id);
     return `<div class="blk cap${s?' sel mov':''}" data-k="text" data-id="${x.id}" style="left:${P+x.start*pps}px;width:${Math.max(4,x.dur*pps-2)}px"><span class="lab">${esc(x.words.map(w=>w.w).join(' '))}</span>${s?hds:''}</div>`; }).join('');
-  $('tC').innerHTML = h || `<button class="addrow" data-add="cap" style="left:${P}px">${ico('cap')}Legendas automáticas</button>`;
+  $('tC').innerHTML = h;
+  /* faixas: o vídeo é grande; áudio, texto e legendas só aparecem quando existem */
+  let y = 22; const place = (el, hh) => { el.style.top = y+'px'; el.style.height = hh+'px'; el.hidden = false; y += hh + 6; };
+  place($('tV'), 68);
+  for(const [id,n] of [['tA',st.music.length],['tT',tx.length],['tC',cp.length]]){ if(n) place($(id), 30); else $(id).hidden = true; }
+  $('tlw').style.height = Math.max(120, y + 4) + 'px';
   drawClipCanvases(); drawWaves();
   progScroll = Math.round(curT*pps); scr.scrollLeft = progScroll;
 }
 function drawClipCanvases(){
   $('tV').querySelectorAll('.blk.clip').forEach(b => {
     const c = st.clips.find(x => x.id===b.dataset.id); if(!c) return; const m = media[c.mid], cvs = b.querySelector('canvas');
-    const w = b.clientWidth, hh = 54, d = Math.min(devicePixelRatio||1, 2); cvs.width = Math.min(6000, Math.round(w*d)); cvs.height = hh*d;
+    const w = b.clientWidth, hh = 68, d = Math.min(devicePixelRatio||1, 2); cvs.width = Math.min(6000, Math.round(w*d)); cvs.height = hh*d;
     const g = cvs.getContext('2d'); g.scale(cvs.width/w, d); const tw = Math.round(hh*m.w/m.h);
     if(!m.thumbs.length) return;
     for(let x=0; x<w; x+=tw){ const t = c.in + (x+tw/2)/pps, i = clamp(Math.floor(t/m.dur*m.thumbs.length), 0, m.thumbs.length-1); const th = m.thumbs[i] || m.thumbs.find(Boolean); if(th) g.drawImage(th, x, 0, tw, hh); }
@@ -732,7 +742,7 @@ function drawClipCanvases(){
 }
 function drawWaves(){
   $('tA').querySelectorAll('.blk').forEach(b => { const it = st.music.find(x => x.id===b.dataset.id); if(!it) return; const m = media[it.mid], cvs = b.querySelector('canvas'); if(!m || !m.pk) return;
-    const w = b.clientWidth, hh = 26; cvs.width = Math.min(3000, w); cvs.height = hh; const g = cvs.getContext('2d'); g.fillStyle = '#fff';
+    const w = b.clientWidth, hh = 30; cvs.width = Math.min(3000, w); cvs.height = hh; const g = cvs.getContext('2d'); g.fillStyle = '#fff';
     for(let x=0; x<cvs.width; x+=3){ const t = it.off + x/cvs.width*it.dur, i = Math.floor(t/m.dur*m.pk.length), a = m.pk[clamp(i,0,m.pk.length-1)]*hh*.9; g.fillRect(x, (hh-a)/2, 2, Math.max(1,a)); } });
 }
 function setPps(v){ pps = clamp(v, 8, 400); schedTL(); }
@@ -756,7 +766,7 @@ function snapMove(start, dur, pts){ const a = snapTo(start, pts), b = snapTo(sta
   if(a===start && b===start) return start; return (a!==start && (b===start || da <= db)) ? a : b; }
 lane.addEventListener('click', e => {
   if(hdrag && hdrag.used) return;
-  const add = e.target.closest('[data-add]'); if(add){ const k = add.dataset.add; k==='mus' ? $('fileMus').click() : k==='txt' ? addText() : openPanel('cap'); return; }
+  const add = e.target.closest('[data-add]'); if(add){ const k = add.dataset.add; k==='vid' ? $('fileAdd').click() : k==='mus' ? $('fileMus').click() : k==='txt' ? addText() : openPanel('cap'); return; }
   const trb = e.target.closest('[data-tr]'); if(trb){ sel = {k:'tr', id:trb.dataset.tr}; refreshTools(); openPanel('tr'); return; }
   const b = e.target.closest('.blk'); if(!b){ if(sel){ sel = null; refreshAll(); } return; }
   sel = {k:b.dataset.k, id:b.dataset.id}; refreshAll();
@@ -792,10 +802,11 @@ lane.addEventListener('pointermove', e => {
     else { const e2 = snapTo(o.start + o.dur + dt, hdrag.pts); snapped = e2!==o.start+o.dur+dt; it.dur = Math.max(.2, e2 - o.start); }
     if(it.kind==='cap' && hdrag.side!=='move') retimeCap(it); }
   phEl.classList.toggle('snap', snapped);
+  { const tip = $('tip'), dd = hdrag.k==='clip' ? it.out-it.in : it.dur; if(dd!==undefined && !(hdrag.k==='clip' && hdrag.side==='move')){ tip.textContent = dd.toFixed(1)+' s'; tip.hidden = false; } }
   schedTL();
   if(hdrag.k==='clip'){ const c = hdrag.it; layout(); showAt(clamp(c._s + (hdrag.side==='l' ? 0 : c.out-c.in-.01), 0, total)); } else drawNow();
 });
-const endH = () => { if(!hdrag) return; const h = hdrag; phEl.classList.remove('snap'); setTimeout(() => { hdrag = null; }, 0);
+const endH = () => { if(!hdrag) return; const h = hdrag; phEl.classList.remove('snap'); $('tip').hidden = true; setTimeout(() => { hdrag = null; }, 0);
   if(!h.used) return;
   if(h.k==='clip' && h.side==='move'){
     const from = st.clips.indexOf(h.it); if(h.idx>=0 && h.idx!==from){ st.clips.splice(from,1); st.clips.splice(h.idx,0,h.it); commit(); refreshAll(); setT(h.it._s + .01); toast('Clipe movido'); }
